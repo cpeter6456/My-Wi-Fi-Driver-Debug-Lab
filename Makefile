@@ -1,0 +1,78 @@
+# 宣告這些名稱是動作目標，不讓同名檔案阻止指令執行。
+.PHONY: doctor load ap sta verify capture namespace ns-ap ns-sta ns-ip ns-test ns-lab \
+	test-wrong-psk test-ap-restart test-deauth failure-tests clean
+
+# 執行不需 root 的環境與必要工具檢查。
+doctor:
+	./scripts/00_doctor.sh
+
+# 載入兩個 hwsim radio，並動態選出 AP 與 STA interface。
+load:
+	sudo ./scripts/02_load_hwsim.sh
+
+# 啟動本專案的 WPA2 hostapd instance。
+ap:
+	sudo ./scripts/10_start_wpa2_ap.sh
+
+# 啟動本專案的 WPA2 wpa_supplicant instance。
+sta:
+	sudo ./scripts/11_start_wpa2_sta.sh
+
+# 同時從 STA 與 AP 端驗證 association 結果。
+verify:
+	sudo ./scripts/12_verify_connection.sh
+
+# 在前景執行 tcpdump，按 Ctrl-C 後完成 pcap 寫入。
+capture:
+	sudo ./scripts/30_capture_hwsim.sh
+
+# 只建立 ap_ns/sta_ns 並把對應 hwsim PHY 搬入，不隱含啟動服務。
+namespace:
+	sudo ./scripts/20_create_namespaces.sh
+
+# 在 ap_ns 內啟動使用既有 WPA2 template 的 hostapd。
+ns-ap:
+	sudo ./scripts/21_start_ns_ap.sh
+
+# 在 sta_ns 內啟動使用既有 WPA2 template 的 wpa_supplicant。
+ns-sta:
+	sudo ./scripts/22_start_ns_sta.sh
+
+# 為兩個獨立 network stack 設定固定 IPv4 位址。
+ns-ip:
+	sudo ./scripts/23_configure_ip.sh
+
+# 驗證 STA→AP 與 AP→STA 雙向 ICMP data path。
+ns-test:
+	sudo ./scripts/24_test_data_path.sh
+
+# 依固定順序建立可直接測試的完整 namespace lab；每一步仍會輸出 log/path。
+ns-lab:
+	$(MAKE) load
+	$(MAKE) namespace
+	$(MAKE) ns-ap
+	$(MAKE) ns-sta
+	$(MAKE) ns-ip
+	$(MAKE) ns-test
+
+# 注入錯誤 PSK，預期 association 成功但 key establishment 失敗。
+test-wrong-psk:
+	sudo ./scripts/50_test_wrong_psk.sh
+
+# 停止並重啟 project AP，確認 STA disconnect 後自動 reconnect。
+test-ap-restart:
+	sudo ./scripts/51_test_ap_restart.sh
+
+# 透過當前 hostapd_cli 支援的 command 發送 deauthentication。
+test-deauth:
+	sudo ./scripts/52_test_deauth.sh
+
+# 依序執行三個 failure injection；需先完成 make load 與 make namespace。
+failure-tests:
+	$(MAKE) test-wrong-psk
+	$(MAKE) test-ap-restart
+	$(MAKE) test-deauth
+
+# 精準清除本專案記錄的 process、NM 變更與 hwsim 資源。
+clean:
+	sudo ./scripts/cleanup.sh
