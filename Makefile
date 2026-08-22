@@ -1,6 +1,10 @@
 # 宣告這些名稱是動作目標，不讓同名檔案阻止指令執行。
 .PHONY: doctor load ap sta verify capture namespace ns-ap ns-sta ns-ip ns-test ns-lab \
-	test-wrong-psk test-ap-restart test-deauth failure-tests clean
+	test-wrong-psk test-ap-restart test-deauth failure-tests trace-doctor trace-list \
+	trace-cfg80211 trace-mac80211 trace-connect trace-wrong-psk trace-ap-restart trace-lab clean
+
+# Manual subsystem trace 的預設秒數，可用 make TRACE_DURATION=30 覆寫。
+TRACE_DURATION ?= 20
 
 # 執行不需 root 的環境與必要工具檢查。
 doctor:
@@ -72,6 +76,44 @@ failure-tests:
 	$(MAKE) test-wrong-psk
 	$(MAKE) test-ap-restart
 	$(MAKE) test-deauth
+
+# 檢查 tracefs、kernel config、trace-cmd 與實際 Wi-Fi tracepoints。
+trace-doctor:
+	sudo ./scripts/40_trace_doctor.sh
+
+# 列出並保存目前 kernel 真正提供的 cfg80211/mac80211 events。
+trace-list:
+	sudo ./scripts/41_list_wifi_tracepoints.sh
+
+# 在有限時間內記錄 cfg80211 subsystem。
+trace-cfg80211:
+	sudo ./scripts/42_trace_cfg80211.sh --duration $(TRACE_DURATION)
+
+# 在有限時間內記錄可用的 mac80211/mac80211_msg subsystems。
+trace-mac80211:
+	sudo ./scripts/43_trace_mac80211.sh --duration $(TRACE_DURATION)
+
+# 自動記錄一次成功的 namespace WPA2 connection。
+trace-connect:
+	sudo ./scripts/44_trace_connection.sh
+
+# 在 combined kernel trace 中執行 Iteration 2 Wrong PSK test。
+trace-wrong-psk:
+	sudo ./scripts/45_trace_wrong_psk.sh
+
+# 在 combined kernel trace 中執行 AP restart/reconnect test。
+trace-ap-restart:
+	sudo ./scripts/46_trace_ap_restart.sh
+
+# 完整 Iteration 3 workflow：先 capability gate，再重建 namespace topology 並 trace connection。
+trace-lab:
+	$(MAKE) trace-doctor
+	$(MAKE) clean
+	$(MAKE) doctor
+	$(MAKE) load
+	$(MAKE) namespace
+	$(MAKE) trace-list
+	$(MAKE) trace-connect
 
 # 精準清除本專案記錄的 process、NM 變更與 hwsim 資源。
 clean:

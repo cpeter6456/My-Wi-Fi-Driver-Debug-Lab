@@ -596,6 +596,244 @@ sudo TEST_TIMEOUT=30 ./scripts/50_test_wrong_psk.sh
 AP restart 與 deauth 的 timeout 使用 `CONNECT_TIMEOUT` 和 `RECONNECT_TIMEOUT`。
 所有測試都有上限，不會無限等待。
 
+## Iteration 3 — Kernel Wi-Fi Tracing
+
+Iteration 3 在既有 WPA2 namespace Lab 上增加第三層觀察能力：
+
+```text
+Layer 1：PCAP
+          觀察 802.11、EAPOL 與 Data frames
+
+Layer 2：hostapd / wpa_supplicant logs
+          觀察 userspace Wi-Fi state machine
+
+Layer 3：cfg80211 / mac80211 trace
+          觀察 kernel wireless activity 與 SoftMAC driver API interaction
+```
+
+三層 evidence 的關係：
+
+```text
+              PCAP
+                |
+        802.11 packet state
+
+hostapd / wpa_supplicant
+                |
+        userspace state
+
+cfg80211 / mac80211
+                |
+          kernel state
+```
+
+完整 stack 與觀察位置：
+
+```text
+                 APPLICATION
+                     |
+              wpa_supplicant
+                     |
+                  nl80211
+                     |
+                 cfg80211       ← trace-cmd
+                     |
+                 mac80211       ← trace-cmd
+                     |
+            mac80211_hwsim
+                     |
+                virtual air     ← hwsim PCAP
+                     |
+            mac80211_hwsim
+                     |
+                 mac80211
+                     |
+                 cfg80211
+                     |
+                  nl80211
+                     |
+                  hostapd
+```
+
+### 目前 VM 的 capability 狀態
+
+Repository 稽核時確認 kernel config 已啟用：
+
+```text
+CONFIG_TRACING=y
+CONFIG_EVENT_TRACING=y
+CONFIG_FTRACE=y
+```
+
+但當時 VM 尚未安裝 `trace-cmd`，而 `/sys/kernel/tracing` 與 debugfs 顯示為唯讀。
+因此在環境修正前，`make trace-doctor` 應如實輸出：
+
+```text
+BLOCKED_BY_KERNEL_CONFIGURATION
+```
+
+scripts 不會自動安裝套件、remount tracefs、升級 kernel 或 reboot。環境狀態改變後，
+必須重新執行 doctor/list，以當次輸出為準。
+
+目前 wpa_supplicant 2.10 的 help 有列出 `-T` Linux tracing option；trace doctor 會
+動態報告此 capability，但 Iteration 3 的核心 recorder 仍是 cfg80211/mac80211。
+
+### Trace capability 與 event inventory
+
+```bash
+make trace-doctor
+make trace-list
+```
+
+`trace-list` 將真實 event inventory 保存到：
+
+```text
+logs/traces/available_tracepoints.txt
+```
+
+scripts 只啟用 `trace-cmd list -e` 真正列出的 `cfg80211`、`mac80211`、
+`mac80211_msg` systems。沒有的 subsystem 顯示 `NOT AVAILABLE`，不建立假 event。
+
+### Manual duration trace
+
+在另一個 terminal 觸發 Wi-Fi 操作，同時執行：
+
+```bash
+make trace-cfg80211
+make trace-mac80211
+```
+
+預設各記錄 20 秒；可覆寫：
+
+```bash
+make TRACE_DURATION=30 trace-cfg80211
+make TRACE_DURATION=30 trace-mac80211
+```
+
+輸出：
+
+```text
+logs/traces/cfg80211.dat
+logs/traces/cfg80211.txt
+logs/traces/mac80211.dat
+logs/traces/mac80211.txt
+```
+
+mac80211 trace 的目的不是擷取 packet。Packet 使用 tcpdump/hwsim monitor；
+trace-cmd 用於 kernel state、station/interface activity 與 driver API interaction。
+
+### Successful WPA2 connection trace
+
+先建立沒有 daemon 的 namespace topology：
+
+```bash
+make clean
+make doctor
+make load
+make namespace
+make trace-doctor
+make trace-list
+make trace-connect
+```
+
+也可使用：
+
+```bash
+make trace-lab
+```
+
+每次 run 建立：
+
+```text
+logs/traces/success/<timestamp>/
+├── environment.txt
+├── trace-cmd.log
+├── trace.dat
+├── trace.txt
+├── hostapd.log
+├── wpa_supplicant.log
+├── sta_link.txt
+├── ap_station.txt
+├── kernel-summary.txt
+└── summary.txt
+```
+
+PASS 要求 STA connected、AP station table 含 STA，且 trace report 至少有一筆實際
+Wi-Fi event。Parser 不會從 kernel trace 強行推導所有 802.11 protocol stages。
+
+### Wrong PSK kernel trace
+
+```bash
+make trace-wrong-psk
+```
+
+此 target 在 combined kernel trace 期間沿用 Iteration 2 Wrong PSK test，保存 trace、
+hostapd/supplicant logs、failure-test output，以及可用的 PCAP：
+
+```text
+logs/traces/wrong_psk/<timestamp>/
+```
+
+預期差異是 Authentication/Association 成功，但 WPA key establishment 失敗、沒有
+CONNECTED。Kernel trace 可顯示同一時間窗的 wireless activity，但若沒有明確
+key tracepoint，不會宣稱某個 kernel function 是密碼錯誤根因。
+
+### AP restart kernel trace
+
+```bash
+make trace-ap-restart
+```
+
+Recorder 包住 initial connection、project AP stop、STA disconnect、AP restart 與
+STA reconnect，輸出到：
+
+```text
+logs/traces/ap_restart/<timestamp>/
+```
+
+Reconnect 仍以 supplicant disconnect/connected events 與 `iw link` 判定；kernel
+trace 提供相同時間窗的 station/interface activity。
+
+### Report 與 parser
+
+從 binary trace 重新產生 report：
+
+```bash
+sudo ./scripts/47_trace_report.sh \
+  logs/traces/success/<timestamp>/trace.dat
+```
+
+可選 filters：
+
+```bash
+sudo ./scripts/47_trace_report.sh --cfg80211 trace.dat
+sudo ./scripts/47_trace_report.sh --mac80211 --interface wlanX trace.dat
+sudo ./scripts/47_trace_report.sh --mac 02:00:00:00:00:00 trace.dat
+```
+
+統計 trace events：
+
+```bash
+python3 tools/parse_wifi_trace.py \
+  logs/traces/success/<timestamp>/trace.txt
+```
+
+整合各層 evidence：
+
+```bash
+python3 tools/trace_summary.py \
+  --test 'WPA2 Successful Connection' \
+  --trace logs/traces/success/<timestamp>/trace.txt \
+  --hostapd logs/traces/success/<timestamp>/hostapd.log \
+  --supplicant logs/traces/success/<timestamp>/wpa_supplicant.log
+```
+
+更多原理與 correlation 方法：
+
+- `docs/kernel-tracing.md`
+- `docs/wifi-call-flow.md`
+- `docs/trace-analysis.md`
+
 ## 本輪功能範圍
 
 本次 baseline 明確不實作：
@@ -606,13 +844,12 @@ EHT / 802.11be
 MLO / Multi-Link
 6 GHz
 320 MHz
-cfg80211/mac80211 kernel tracing
 Kernel modification
 mac80211_hwsim source modification
 ```
 
-Iteration 2 只加入 Network Namespace、IP data path 與三個 failure injection。
-其餘功能保留給後續 iteration，本輪不會自動開始實作。
+Iteration 3 只加入 cfg80211/mac80211 tracing、trace scenarios、report/parser 與
+call-flow 文件。其餘功能保留給後續 iteration，本輪不會自動開始實作。
 
 ### Iteration 2 已知限制
 
@@ -625,6 +862,15 @@ Iteration 2 只加入 Network Namespace、IP data path 與三個 failure injecti
   未文件化 reason 參數，而是從 capture 記錄實際 reason code。
 - Network namespace 名稱固定為 `ap_ns` 與 `sta_ns`。若同名 namespace 已存在但
   沒有專案 ownership marker，script 會拒絕接管。
+
+### Iteration 3 已知限制
+
+- tracepoints 取決於 running kernel build；不存在時只會顯示 `NOT AVAILABLE`。
+- Parser 是 report 分類器，不是完整 Linux trace parser，也不推導固定 call chain。
+- Wrong PSK 通常由 PCAP/userspace log 最清楚；kernel 不一定有「wrong password」event。
+- 發行版 wpa_supplicant 是否啟用 Linux tracing integration 無法由版本號保證；本輪
+  不 rebuild userspace binary。
+- `trace-cmd` 缺少或 tracefs 唯讀時，Iteration 3 是 blocked，但 Iteration 1/2 仍可用。
 
 ## mac80211_hwsim 的限制
 

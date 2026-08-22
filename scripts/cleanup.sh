@@ -19,23 +19,19 @@ trap cleanup_on_error EXIT
 # process、interface 與 module 還原都需要 root。
 require_root
 
-# 先清除 namespace 內的 project daemon 並刪除 namespace，讓 PHY 回到 root namespace。
-if [[ -x $SCRIPT_DIR/cleanup_namespaces.sh ]]; then
-    "$SCRIPT_DIR/cleanup_namespaces.sh"
-fi
-
 # 只處理指定 PID file，並用 /proc comm 再驗證 process type，絕不使用全域 pkill。
 stop_owned_process() {
-    local name=$1 pid_file=$2 pid
+    local name=$1 pid_file=$2 pid stop_signal=TERM
     [[ -s $pid_file ]] || { rm -f "$pid_file"; return; }
     pid=$(cat "$pid_file")
     # PID 存活且格式安全時才讀取 process 名稱。
     if [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; then
         comm=$(cat "/proc/$pid/comm" 2>/dev/null || true)
         case "$name:$comm" in
-            hostapd:hostapd|wpa_supplicant:wpa_supplicant|tcpdump:tcpdump)
-                # 先給 TERM 與兩秒 graceful window，最後才對同一個已驗證 PID 強制停止。
-                kill -TERM "$pid"
+            hostapd:hostapd|wpa_supplicant:wpa_supplicant|tcpdump:tcpdump|trace-cmd:trace-cmd)
+                # trace-cmd 使用 INT flush；其他 daemon 使用 TERM，再給兩秒 graceful window。
+                [[ $name == trace-cmd ]] && stop_signal=INT
+                kill -"$stop_signal" "$pid"
                 for _ in {1..20}; do
                     kill -0 "$pid" 2>/dev/null || break
                     sleep 0.1
@@ -49,6 +45,16 @@ stop_owned_process() {
     # process 已停止、不存在或驗證不符時，都移除過期的 project PID file。
     rm -f "$pid_file"
 }
+
+# recorder 必須在 namespace/process teardown 前停止，讓 trace-cmd 完整 flush trace.dat。
+if [[ -d $STATE_DIR ]]; then
+    stop_owned_process trace-cmd "$STATE_DIR/trace-cmd.pid"
+fi
+
+# 再清除 namespace daemon 並刪除 project-owned namespaces，讓 PHY 回到 root。
+if [[ -x $SCRIPT_DIR/cleanup_namespaces.sh ]]; then
+    "$SCRIPT_DIR/cleanup_namespaces.sh"
+fi
 
 # 沒有 state directory 代表沒有本專案 runtime 資源，cleanup 仍可安全重複執行。
 if [[ -d $STATE_DIR ]]; then
