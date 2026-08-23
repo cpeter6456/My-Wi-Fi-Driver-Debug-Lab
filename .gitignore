@@ -1,0 +1,11 @@
+# Lab 執行期 PID、namespace mapping 與 temporary config 只屬於本機，不納入版本控制。
+.lab-state/
+
+# Debug log 與 capture 可能含大量或環境特定資料，保留在本機供分析而不追蹤。
+logs/
+captures/
+
+# Python bytecode 與 local kernel build artifacts 可重建；保留 build 目錄的說明檔。
+tools/__pycache__/
+driver/build/*
+!driver/build/.gitkeep

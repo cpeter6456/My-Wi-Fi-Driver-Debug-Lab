@@ -1,7 +1,8 @@
 # 宣告這些名稱是動作目標，不讓同名檔案阻止指令執行。
 .PHONY: doctor load ap sta verify capture namespace ns-ap ns-sta ns-ip ns-test ns-lab \
 	test-wrong-psk test-ap-restart test-deauth failure-tests trace-doctor trace-list \
-	trace-cfg80211 trace-mac80211 trace-connect trace-wrong-psk trace-ap-restart trace-lab clean
+	trace-cfg80211 trace-mac80211 trace-connect trace-wrong-psk trace-ap-restart trace-lab \
+	driver-doctor driver-source driver-build driver-load driver-log driver-test driver-frame-test driver-restore driver-lab clean
 
 # Manual subsystem trace 的預設秒數，可用 make TRACE_DURATION=30 覆寫。
 TRACE_DURATION ?= 20
@@ -114,6 +115,48 @@ trace-lab:
 	$(MAKE) namespace
 	$(MAKE) trace-list
 	$(MAKE) trace-connect
+
+# 檢查 matching headers、module 與 build dependencies；不安裝套件。
+driver-doctor:
+	sudo ./scripts/80_driver_doctor.sh
+
+# 允許指定僅供 study 的 full source root；build 仍限定在 project driver/build。
+HWSIM_SOURCE_ROOT ?=
+
+# 尋找本機 matching full source，不自動下載 kernel source。
+driver-source:
+	sudo HWSIM_SOURCE_ROOT="$(HWSIM_SOURCE_ROOT)" ./scripts/81_locate_kernel_source.sh
+
+# 僅在使用者提供 driver/build 下的 matching local source copy 時 build。
+driver-build:
+	sudo ./scripts/82_build_hwsim_module.sh
+
+# 明確載入 local experimental module；需 I_UNDERSTAND_EXPERIMENTAL_MODULE=1。
+driver-load:
+	# 透過 sudo 明確傳遞確認旗標，避免 sudo 預設清除環境變數而誤判未確認。
+	sudo I_UNDERSTAND_EXPERIMENTAL_MODULE="$(I_UNDERSTAND_EXPERIMENTAL_MODULE)" ./scripts/83_load_debug_hwsim.sh
+
+# 前景追蹤 hwsim-lab: kernel log；按 Ctrl-C 停止觀察。
+driver-log:
+	sudo ./scripts/85_monitor_driver_log.sh
+
+# 使用 namespace ping 驗證 instrumentation 的 TX/RX evidence。
+driver-test:
+	sudo ./scripts/86_test_driver_txrx.sh
+
+# 重新連線並檢查 instrumentation 的 Management/Data 分類。
+driver-frame-test:
+	sudo ./scripts/87_test_frame_types.sh
+
+# 停止 project lab、移除 local debug module，再載回 stock hwsim。
+driver-restore:
+	sudo ./scripts/88_restore_stock_hwsim.sh
+
+# 僅做 source/build capability study；絕不自動載入 experimental module。
+driver-lab:
+	$(MAKE) driver-doctor
+	$(MAKE) driver-source
+	$(MAKE) driver-build
 
 # 精準清除本專案記錄的 process、NM 變更與 hwsim 資源。
 clean:

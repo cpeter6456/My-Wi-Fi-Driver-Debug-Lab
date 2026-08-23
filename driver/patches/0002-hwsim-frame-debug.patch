@@ -1,0 +1,65 @@
+From: Wi-Fi Driver Debug Lab <lab@example.invalid>
+Subject: [PATCH 2/3] mac80211_hwsim: add ratelimited frame-class logs
+
+Only IEEE 802.11 Frame Control is classified. EAPOL stays Data and no payload
+or key material is read. pr_info_ratelimited() bounds kernel-log volume.
+
+--- a/drivers/net/wireless/virtual/mac80211_hwsim.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim.c
+@@ -1703,6 +1703,40 @@
+ #endif
+ }
+ 
++/* Return a parser-stable management subtype without reading frame payload. */
++static const char *hwsim_lab_mgmt_subtype(__le16 frame_control)
++{
++	if (ieee80211_is_assoc_req(frame_control)) return "association-request";
++	if (ieee80211_is_assoc_resp(frame_control)) return "association-response";
++	if (ieee80211_is_probe_req(frame_control)) return "probe-request";
++	if (ieee80211_is_probe_resp(frame_control)) return "probe-response";
++	if (ieee80211_is_beacon(frame_control)) return "beacon";
++	if (ieee80211_is_auth(frame_control)) return "authentication";
++	if (ieee80211_is_deauth(frame_control)) return "deauthentication";
++	if (ieee80211_is_disassoc(frame_control)) return "disassociation";
++	return "other";
++}
++
++/* Emit class evidence only; the ratelimit bounds kernel-log volume. */
++static void hwsim_lab_log_frame(struct mac80211_hwsim_data *data,
++				 const char *direction, struct sk_buff *skb)
++{
++	struct ieee80211_hdr *hdr;
++	const char *type;
++	const char *subtype = "none";
++
++	if (unlikely(skb->len < 2)) return;
++	hdr = (void *)skb->data;
++	if (ieee80211_is_mgmt(hdr->frame_control)) {
++		type = "management";
++		subtype = hwsim_lab_mgmt_subtype(hdr->frame_control);
++	} else if (ieee80211_is_ctl(hdr->frame_control)) type = "control";
++	else if (ieee80211_is_data(hdr->frame_control)) type = "data";
++	else type = "extension";
++	pr_info_ratelimited("hwsim-lab: %s radio=%d type=%s subtype=%s len=%u\n",
++			    direction, data->idx, type, subtype, skb->len);
++}
++
+ static void mac80211_hwsim_rx(struct mac80211_hwsim_data *data,
+ 			      struct ieee80211_rx_status *rx_status,
+ 			      struct sk_buff *skb)
+@@ -1737,6 +1771,7 @@
+ 	data->rx_pkts++;
+ 	data->rx_bytes += skb->len;
+ 	atomic64_inc(&data->hwsim_lab_rx_frames);
++	hwsim_lab_log_frame(data, "RX", skb);
+ 	ieee80211_rx_irqsafe(data->hw, skb);
+ }
+ 
+@@ -1752,6 +1787,7 @@
+ 	u64 now;
+ 
+ 	atomic64_inc(&data->hwsim_lab_tx_frames);
++	hwsim_lab_log_frame(data, "TX", skb);
+ 
+ 	memset(&rx_status, 0, sizeof(rx_status));
+ 	rx_status.flag |= RX_FLAG_MACTIME_START;

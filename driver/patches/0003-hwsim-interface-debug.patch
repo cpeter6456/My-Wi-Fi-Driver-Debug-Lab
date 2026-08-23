@@ -1,0 +1,50 @@
+From: Wi-Fi Driver Debug Lab <lab@example.invalid>
+Subject: [PATCH 3/3] mac80211_hwsim: log radio and interface lifecycle
+
+Emit ratelimited records from source-confirmed ieee80211_ops callbacks. The
+record has only radio index and numeric nl80211 iftype, never payload/security.
+
+--- a/drivers/net/wireless/virtual/mac80211_hwsim.c
++++ b/drivers/net/wireless/virtual/mac80211_hwsim.c
+@@ -2094,6 +2094,7 @@
+ 	struct mac80211_hwsim_data *data = hw->priv;
+ 	wiphy_dbg(hw->wiphy, "%s\n", __func__);
+ 	data->started = true;
++	pr_info_ratelimited("hwsim-lab: start radio=%d\n", data->idx);
+ 	return 0;
+ }
+ 
+@@ -2103,6 +2104,7 @@
+ 	struct mac80211_hwsim_data *data = hw->priv;
+ 	int i;
+ 
++	pr_info_ratelimited("hwsim-lab: stop radio=%d\n", data->idx);
+ 	data->started = false;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(data->link_data); i++)
+@@ -2121,6 +2123,8 @@
+ 	wiphy_dbg(hw->wiphy, "%s (type=%d mac_addr=%pM)\n",
+ 		  __func__, ieee80211_vif_type_p2p(vif),
+ 		  vif->addr);
++	pr_info_ratelimited("hwsim-lab: add_interface radio=%d iftype=%d\n",
++			    ((struct mac80211_hwsim_data *)hw->priv)->idx, vif->type);
+ 	hwsim_set_magic(vif);
+ 
+ 	if (vif->type != NL80211_IFTYPE_MONITOR)
+@@ -2164,6 +2168,8 @@
+ 		  __func__, ieee80211_vif_type_p2p(vif),
+ 		  vif->addr);
+ 	hwsim_check_magic(vif);
++	pr_info_ratelimited("hwsim-lab: remove_interface radio=%d iftype=%d\n",
++			    ((struct mac80211_hwsim_data *)hw->priv)->idx, vif->type);
+ 	hwsim_clear_magic(vif);
+ 	if (vif->type != NL80211_IFTYPE_MONITOR)
+ 		mac80211_hwsim_config_mac_nl(hw, vif->addr, false);
+@@ -2372,6 +2378,8 @@
+ 
+ 	data->idle = !!(conf->flags & IEEE80211_CONF_IDLE);
+ 
++	pr_info_ratelimited("hwsim-lab: config radio=%d changed=0x%x\n",
++			    data->idx, changed);
+ 	WARN_ON(conf->chandef.chan && data->use_chanctx);
+ 

@@ -834,22 +834,135 @@ python3 tools/trace_summary.py \
 - `docs/wifi-call-flow.md`
 - `docs/trace-analysis.md`
 
-## 本輪功能範圍
+## Iteration 4 — SoftMAC Driver Internals
 
-本次 baseline 明確不實作：
+Iteration 4 往下研究 mac80211 與 SoftMAC driver 的邊界：
 
 ```text
-WPA3
+cfg80211 = wireless configuration framework
+mac80211 = SoftMAC IEEE 802.11 framework
+mac80211_hwsim = virtual SoftMAC driver
+```
+
+`struct ieee80211_ops` 是 mac80211 呼叫 driver 的 callback interface；常見概念包括
+TX、start/stop、interface lifecycle 與 configuration。它不是 userspace API，也不是
+cfg80211 的替代品。
+
+```text
+Wireshark / PCAP        packet level
+        ↓
+cfg80211/mac80211 trace framework level
+        ↓
+struct ieee80211_ops
+        ↓
+mac80211_hwsim          driver level
+        ↓
+hwsim-lab log           instrumentation evidence
+```
+
+### 本機 source/build 狀態
+
+本機有 matching headers/build tree：
+
+```text
+/lib/modules/6.8.0-124-generic/build
+```
+
+已指定實際 source baseline：
+
+```text
+/home/cpeter/kernel-src/linux-hwe-6.8-6.8.0
+```
+
+scripts 與文件直接以其中的 `mac80211_hwsim.c` 研究 callbacks、TX/RX 和 lifecycle；三份
+patch 也已對該 source 的乾淨暫存副本完成 sequential apply 驗證。experimental module 的
+build 仍必須通過本機 `UTS_RELEASE` 與 `vermagic` gate，否則會明確報：
+
+```text
+OUT_OF_TREE_BUILD_NOT_SUPPORTED
+```
+
+這不是 kernel 不支援 hwsim；是不能安全地從 headers-only 建立並載入修改過的 module。
+Scripts 不會自動下載 kernel source、覆蓋 `/lib/modules`、force unload 或 force load。
+
+若你允許安裝建置相依套件，可在互動式終端輸入（需要你的 sudo 密碼）：
+
+```bash
+sudo apt-get update
+sudo apt-get install -y libelf-dev linux-source-6.8.0
+```
+
+安裝的 source archive 仍須解壓為版本相符的本地 source tree，並經 `make driver-source`
+與 `make driver-build` 的 `UTS_RELEASE` gate 驗證；不相符時 build 會安全停止。
+
+先執行：
+
+```bash
+make driver-doctor
+make HWSIM_SOURCE_ROOT=/home/cpeter/kernel-src/linux-hwe-6.8-6.8.0 driver-source
+make driver-lab
+```
+
+Source/callback/flow 文件：
+
+```text
+driver/notes/mac80211_hwsim_source.md
+driver/notes/ieee80211_ops.md
+driver/notes/tx-path.md
+driver/notes/rx-path.md
+driver/notes/frame-control.md
+docs/driver-correlation.md
+docs/interview-driver-notes.md
+```
+
+Frame Control decoder：
+
+```bash
+python3 tools/frame_control_decode.py 0x0080
+```
+
+輸出為 Management / Beacon。EAPOL M1～M4 則是 802.11 Data frame payload，不能當作
+Management subtype。
+
+### 實驗 module 的明確操作
+
+只有在使用者自行放入 matching local full source copy、確認 patch context、成功 build 後，
+才可進一步執行：
+
+```bash
+make I_UNDERSTAND_EXPERIMENTAL_MODULE=1 driver-load
+make namespace
+make driver-test
+make driver-frame-test
+make driver-restore
+```
+
+`driver-load` 會比較 vermagic、拒絕 active project Wi-Fi state、拒絕 module in use，且
+絕不使用 force unload/load。`driver-restore` 會 cleanup project resources 後載回 stock
+`mac80211_hwsim radios=2`。
+
+### 重要限制
+
+這項工作代表 Linux virtual SoftMAC driver development experience，不代表 production
+MediaTek、Qualcomm、Realtek driver、vendor firmware、DMA/IRQ 或真實 RF PHY 開發。
+mac80211_hwsim 不能證明天線、SNR、interference、firmware scheduling 或硬體 throughput。
+
+## 本輪功能範圍
+
+Iteration 4 仍明確不實作：
+
+```text
+WPA3 SAE
 EHT / 802.11be
 MLO / Multi-Link
 6 GHz
 320 MHz
-Kernel modification
-mac80211_hwsim source modification
+vendor driver / firmware / DMA / IRQ modification
 ```
 
-Iteration 3 只加入 cfg80211/mac80211 tracing、trace scenarios、report/parser 與
-call-flow 文件。其餘功能保留給後續 iteration，本輪不會自動開始實作。
+Iteration 4 僅加入 hwsim source study、受 gate 保護的 local experimental-module workflow、
+driver instrumentation design 與 correlation 文件。其餘功能保留給後續 iteration，本輪不會
+自動開始實作。
 
 ### Iteration 2 已知限制
 

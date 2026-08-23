@@ -63,6 +63,15 @@ if [[ -d $STATE_DIR ]]; then
     stop_owned_process hostapd "$STATE_DIR/hostapd.pid"
     stop_owned_process tcpdump "$STATE_DIR/tcpdump.pid"
 
+    # 所有 project daemon 已停止後，才卸載 marker 指向的 experimental hwsim。
+    # 專用腳本會先檢查 refcount；此處絕不卸載使用者自行載入的 module。
+    if [[ -r $STATE_DIR/debug_hwsim_loaded && -x $SCRIPT_DIR/84_unload_debug_hwsim.sh ]]; then
+        "$SCRIPT_DIR/84_unload_debug_hwsim.sh" || {
+            log_warn 'Could not unload project experimental hwsim; leaving runtime state for investigation'
+            exit 1
+        }
+    fi
+
     # capture script 若曾把原本 DOWN 的 monitor 拉起，異常中斷時由全域 cleanup 代為還原。
     if [[ -r $STATE_DIR/monitor_brought_up ]]; then
         monitor_if=$(cat "$STATE_DIR/monitor_brought_up")
