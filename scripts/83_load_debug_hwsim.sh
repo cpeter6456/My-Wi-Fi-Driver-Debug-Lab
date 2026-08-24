@@ -29,6 +29,21 @@ if [[ -d /sys/module/mac80211_hwsim ]]; then
     modprobe -r mac80211_hwsim
 fi
 
+# insmod 只處理指定 .ko，並不會像 modprobe 一樣解析 depends:；先正常載入
+# cfg80211/mac80211，避免實驗 hwsim module 缺少 ieee80211_* 與 cfg80211_* symbols。
+# 這兩個核心模組可能被系統其他 Wi-Fi 裝置使用，因此本專案不會在此或 cleanup 卸載它們。
+for dependency in cfg80211 mac80211; do
+    if ! modprobe "$dependency"; then
+        {
+            printf 'Running kernel: %s\nModule: %s\n' "$(uname -r)" "$MODULE"
+            printf 'Failed to load required dependency: %s\n' "$dependency"
+            dmesg | tail -n 60
+        } > "$ERROR_LOG"
+        echo "[ERROR] Could not load required dependency: $dependency; inspect $ERROR_LOG" >&2
+        exit 1
+    fi
+done
+
 # insmod 僅載入 project local file；任何錯誤保存後停止，不回避 signature/symbol checks。
 if ! insmod "$MODULE" radios=2 2>"$ERROR_LOG"; then
     { printf 'Running kernel: %s\nModule: %s\n' "$(uname -r)" "$MODULE"; cat "$ERROR_LOG"; dmesg | tail -n 60; } > "$ERROR_LOG.tmp"

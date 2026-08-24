@@ -14,8 +14,16 @@ SOURCE_ARCHIVE=''
 SOURCE_UTS_RELEASE=''
 SOURCE_PACKAGE_RELEASE=''
 
+# 專案內 kernel-src 是本 Lab 可修改/可稽核的 source baseline，優先於系統 headers。
+PROJECT_SOURCE_ROOT=''
+for source_candidate in "$PROJECT_ROOT"/kernel-src/*; do
+    [[ -f $source_candidate/Makefile && -f $source_candidate/drivers/net/wireless/virtual/mac80211_hwsim.c ]] || continue
+    PROJECT_SOURCE_ROOT=$source_candidate
+    break
+done
+
 # full source 必須同時含 root Makefile 與 hwsim C file；headers alone 不算。
-for root in "$REQUESTED_SOURCE_ROOT" "/usr/src/linux-source-$KERNEL_RELEASE" "/usr/src/linux-$KERNEL_RELEASE" \
+for root in "$REQUESTED_SOURCE_ROOT" "$PROJECT_SOURCE_ROOT" "/usr/src/linux-source-$KERNEL_RELEASE" "/usr/src/linux-$KERNEL_RELEASE" \
     "$PROJECT_ROOT/driver/build/kernel-source-$KERNEL_RELEASE"; do
     [[ -n $root ]] || continue
     if [[ -f $root/Makefile && -f $root/drivers/net/wireless/virtual/mac80211_hwsim.c ]]; then SOURCE_ROOT=$root; SOURCE_FILE="$root/drivers/net/wireless/virtual/mac80211_hwsim.c"; break; fi

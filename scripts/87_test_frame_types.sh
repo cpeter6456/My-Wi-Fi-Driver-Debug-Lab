@@ -34,7 +34,8 @@ stop_pid_file wpa_supplicant "$STATE_DIR/wpa_supplicant-sta_ns.pid"
 stop_pid_file hostapd "$STATE_DIR/hostapd-ap_ns.pid"
 
 # 啟動 fresh WPA2 connection，讓 instrumentation 有機會看到 Beacon/Authentication/Association/Data。
-start_time=$(date --iso-8601=seconds)
+# journalctl 在部分 systemd 版本無法解析含 +08:00 的 ISO 8601 offset；使用其穩定接受的本地時間格式。
+start_time=$(date '+%Y-%m-%d %H:%M:%S')
 NS_HOSTAPD_LOG="$RUN_DIR/hostapd.log" "$SCRIPT_DIR/21_start_ns_ap.sh"
 NS_SUPPLICANT_LOG="$RUN_DIR/wpa_supplicant.log" "$SCRIPT_DIR/22_start_ns_sta.sh"
 connected=0
@@ -45,6 +46,13 @@ for ((second=0; second<CONNECT_TIMEOUT; second++)); do
 done
 ip netns exec "$AP_NS" iw dev "$AP_IF" station dump > "$RUN_DIR/ap_station.txt" 2>&1 || true
 
+# 使用 Iteration 2 的固定 IP 設定並送出有限 ICMP，確保本次有真實 802.11 Data-frame evidence。
+"$SCRIPT_DIR/23_configure_ip.sh" > "$RUN_DIR/ip_configuration.txt"
+data_path=0
+if ip netns exec "$STA_NS" ping -c 3 -W 1 10.10.0.1 | tee "$RUN_DIR/ping.txt"; then
+    data_path=1
+fi
+
 # 收集本次開始後的 kernel log，再以只統計 hwsim-lab schema 的 parser 產生摘要。
 if command -v journalctl >/dev/null 2>&1; then journalctl -k --since "$start_time" -o short-iso > "$RUN_DIR/driver.log"; else dmesg > "$RUN_DIR/driver.log"; fi
 python3 "$PROJECT_ROOT/tools/parse_hwsim_debug.py" "$RUN_DIR/driver.log" | tee "$RUN_DIR/summary.txt"
@@ -52,6 +60,6 @@ management=$(awk -F': ' '/^TX Management:/ {getline; print $1}' "$RUN_DIR/summar
 data=$(awk -F': ' '/^TX Data:/ {getline; print $1}' "$RUN_DIR/summary.txt")
 
 # 不假設每種 subtype 都可從 TX instrumentation point 看到；未觀察到就如實失敗。
-printf 'Connection: %s\nTX management observed: %s\nTX data observed: %s\n' "$([[ $connected == 1 ]] && echo PASS || echo FAIL)" "${management:-0}" "${data:-0}" | tee -a "$RUN_DIR/summary.txt"
-[[ $connected == 1 && ${management:-0} =~ ^[1-9][0-9]*$ && ${data:-0} =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] Required Management/Data instrumentation not observed: $RUN_DIR" >&2; exit 1; }
+printf 'Connection: %s\nData path: %s\nTX management observed: %s\nTX data observed: %s\n' "$([[ $connected == 1 ]] && echo PASS || echo FAIL)" "$([[ $data_path == 1 ]] && echo PASS || echo FAIL)" "${management:-0}" "${data:-0}" | tee -a "$RUN_DIR/summary.txt"
+[[ $connected == 1 && $data_path == 1 && ${management:-0} =~ ^[1-9][0-9]*$ && ${data:-0} =~ ^[1-9][0-9]*$ ]] || { echo "[ERROR] Required Management/Data instrumentation not observed: $RUN_DIR" >&2; exit 1; }
 echo "[INFO] Frame type test PASS: $RUN_DIR"

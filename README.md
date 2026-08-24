@@ -899,7 +899,7 @@ sudo apt-get install -y libelf-dev linux-source-6.8.0
 
 ```bash
 make driver-doctor
-make HWSIM_SOURCE_ROOT=/home/cpeter/kernel-src/linux-hwe-6.8-6.8.0 driver-source
+make driver-source
 make driver-lab
 ```
 

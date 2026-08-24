@@ -1,7 +1,7 @@
 # mac80211_hwsim Source Study
 
 本 Lab 的 Iteration 4 source baseline 是
-`/home/cpeter/kernel-src/linux-hwe-6.8-6.8.0/drivers/net/wireless/virtual/mac80211_hwsim.c`。
+`kernel-src/linux-hwe-6.8-6.8.0/drivers/net/wireless/virtual/mac80211_hwsim.c`。
 以下所有 function name、callback mapping 與 flow 都直接以這份實際 source 為準。
 
 ## 註冊與 radio object

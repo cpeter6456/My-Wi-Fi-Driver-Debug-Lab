@@ -9,3 +9,5 @@ captures/
 tools/__pycache__/
 driver/build/*
 !driver/build/.gitkeep
+
+kernel-src/

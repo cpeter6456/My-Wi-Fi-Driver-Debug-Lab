@@ -1,45 +1,55 @@
 #!/usr/bin/env bash
-# 嚴格模式防止使用 headers-only 或非 matching source 產生危險 module。
+# 嚴格模式防止非相符 source、headers 或 instrumentation marker 被靜默使用。
 set -euo pipefail
 
-# local source copy 和 experimental output 都限定於 driver/build，不碰 /lib/modules。
+# source 留在專案 kernel-src；輸出 object/module 僅寫入 driver/build，不覆寫 /lib/modules。
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 PROJECT_ROOT=$(cd -- "$SCRIPT_DIR/.." && pwd)
 KERNEL_RELEASE=$(uname -r)
-SOURCE_ROOT=${HWSIM_SOURCE_ROOT:-"$PROJECT_ROOT/driver/build/kernel-source-$KERNEL_RELEASE"}
-SOURCE_FILE="$SOURCE_ROOT/drivers/net/wireless/virtual/mac80211_hwsim.c"
+BUILD_TREE="/lib/modules/$KERNEL_RELEASE/build"
 OUTPUT_DIR="$PROJECT_ROOT/driver/build"
 STATUS_FILE="$OUTPUT_DIR/build-status.txt"
-RUNNING_CONFIG="/lib/modules/$KERNEL_RELEASE/build/.config"
+DEFAULT_SOURCE_ROOT="$PROJECT_ROOT/driver/build/kernel-source-$KERNEL_RELEASE"
+if [[ ! -f $DEFAULT_SOURCE_ROOT/drivers/net/wireless/virtual/mac80211_hwsim.c ]]; then
+    for source_candidate in "$PROJECT_ROOT"/kernel-src/*; do
+        [[ -f $source_candidate/drivers/net/wireless/virtual/mac80211_hwsim.c ]] || continue
+        DEFAULT_SOURCE_ROOT=$source_candidate
+        break
+    done
+fi
+SOURCE_ROOT=${HWSIM_SOURCE_ROOT:-"$DEFAULT_SOURCE_ROOT"}
+MODULE_SOURCE_DIR="$SOURCE_ROOT/drivers/net/wireless/virtual"
+STAGING_DIR="$OUTPUT_DIR/module-src"
+KERNEL_GCC=$(sed -n 's/.*\(gcc-[0-9][0-9]*\).*/\1/p' /proc/version | head -n 1)
+[[ -n $KERNEL_GCC ]] || KERNEL_GCC=gcc
 
-# build failure 記錄為 evidence，並明確停止；不啟用 force/module-version bypass。
+# 所有 blocker 都寫入固定 status file；不使用 vermagic/module-version force bypass。
 mkdir -p "$OUTPUT_DIR" "$PROJECT_ROOT/logs/driver"
-if [[ ! -f $SOURCE_FILE || ! -f $SOURCE_ROOT/Makefile || ! -f $RUNNING_CONFIG ]]; then
-    printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' "Missing local full source copy: $SOURCE_FILE" \
-        'Reason: installed headers do not include mac80211_hwsim.c; no source-specific patch is applied.' | tee "$STATUS_FILE"
+if [[ ! -f $MODULE_SOURCE_DIR/mac80211_hwsim.c || ! -f $BUILD_TREE/Makefile ]]; then
+    printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' "Missing hwsim source or build tree: $MODULE_SOURCE_DIR" | tee "$STATUS_FILE"
     exit 2
 fi
-for command_name in make gcc bc flex bison; do command -v "$command_name" >/dev/null 2>&1 || { printf 'Missing build tool: %s\n' "$command_name" | tee "$STATUS_FILE"; exit 2; }; done
+for command_name in make gcc "$KERNEL_GCC" bc flex bison modinfo; do command -v "$command_name" >/dev/null 2>&1 || { printf 'Missing build tool: %s\n' "$command_name" | tee "$STATUS_FILE"; exit 2; }; done
 [[ -f /usr/include/libelf.h ]] || { printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' 'Missing libelf-dev header.' | tee "$STATUS_FILE"; exit 2; }
+grep -q 'hwsim-lab:' "$MODULE_SOURCE_DIR/mac80211_hwsim.c" || { printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' 'Instrumentation marker hwsim-lab: is absent; apply the three reviewed patches first.' | tee "$STATUS_FILE"; exit 2; }
 
-# 本地 source copy 若尚未設定，僅複製 running kernel config 並 prepare，不重建/安裝整個 kernel。
-[[ -f $SOURCE_ROOT/.config ]] || cp -- "$RUNNING_CONFIG" "$SOURCE_ROOT/.config"
-make -C "$SOURCE_ROOT" olddefconfig prepare modules_prepare 2>&1 | tee "$OUTPUT_DIR/prepare.log"
-source_release=$(sed -n 's/^#define UTS_RELEASE "\(.*\)"/\1/p' "$SOURCE_ROOT/include/generated/utsrelease.h" 2>/dev/null || true)
-if [[ $source_release != "$KERNEL_RELEASE" ]]; then
-    printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' "Prepared source UTS_RELEASE: ${source_release:-UNKNOWN}" "Running kernel: $KERNEL_RELEASE" | tee "$STATUS_FILE"
-    exit 2
-fi
-grep -q 'hwsim-lab:' "$SOURCE_FILE" || {
-    printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' 'Instrumentation marker hwsim-lab: is absent from local source copy.' \
-        'Review/apply the source-verified patches manually before building.' | tee "$STATUS_FILE"; exit 2;
-}
+# Ubuntu source package changelog 是此 source 與 running ABI 的可讀取 identity evidence。
+package_release=$(sed -n '1s/^[^(]*(\([^)]*\)).*/\1/p' "$SOURCE_ROOT/debian.hwe-6.8/changelog" 2>/dev/null || true)
+kernel_abi=${KERNEL_RELEASE%-generic}
+[[ $package_release == "$kernel_abi".* ]] || { printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' "Ubuntu source package: ${package_release:-UNKNOWN}" "Running kernel: $KERNEL_RELEASE" | tee "$STATUS_FILE"; exit 2; }
 
-# 只在 local source copy 編譯該 in-tree module target，結果再複製到 project build dir。
-make -C "$SOURCE_ROOT" M=drivers/net/wireless/virtual modules 2>&1 | tee "$OUTPUT_DIR/build.log"
-module_file=$(find "$SOURCE_ROOT/drivers/net/wireless/virtual" -maxdepth 1 -name 'mac80211_hwsim.ko' -type f -print -quit)
-[[ -n $module_file ]] || { printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' 'Build completed without mac80211_hwsim.ko.' | tee -a "$STATUS_FILE"; exit 2; }
+# 只 staging hwsim source/header 與單一-module Kbuild，避免原 virtual/Makefile 同時建 virt_wifi。
+# staging/output 都位於 driver/build；source tree 不會被 Kbuild object 汙染。
+rm -rf -- "$STAGING_DIR"
+mkdir -p "$STAGING_DIR"
+cp -- "$MODULE_SOURCE_DIR/mac80211_hwsim.c" "$MODULE_SOURCE_DIR/mac80211_hwsim.h" "$STAGING_DIR/"
+printf '%s\n' '# Lab staging Kbuild: build only the experimental mac80211_hwsim module.' 'obj-m += mac80211_hwsim.o' > "$STAGING_DIR/Makefile"
+
+# 以 running kernel build tree 編譯，讓 generated headers、Module.symvers 與 vermagic 都來自現用 kernel。
+make -C "$BUILD_TREE" M="$STAGING_DIR" CC="$KERNEL_GCC" modules 2>&1 | tee "$OUTPUT_DIR/build.log"
+module_file="$STAGING_DIR/mac80211_hwsim.ko"
+[[ -f $module_file ]] || { printf '%s\n' 'OUT_OF_TREE_BUILD_NOT_SUPPORTED' "Kbuild did not produce $module_file" | tee -a "$STATUS_FILE"; exit 2; }
 cp -- "$module_file" "$OUTPUT_DIR/mac80211_hwsim_debug.ko"
 vermagic=$(modinfo -F vermagic "$OUTPUT_DIR/mac80211_hwsim_debug.ko")
 [[ ${vermagic%% *} == "$KERNEL_RELEASE" ]] || { printf 'vermagic mismatch: %s\n' "$vermagic" | tee "$STATUS_FILE"; exit 2; }
-printf 'BUILD_READY\nmodule=%s\nvermagic=%s\n' "$OUTPUT_DIR/mac80211_hwsim_debug.ko" "$vermagic" | tee "$STATUS_FILE"
+printf 'BUILD_READY\nsource=%s\nmodule=%s\nvermagic=%s\n' "$SOURCE_ROOT" "$OUTPUT_DIR/mac80211_hwsim_debug.ko" "$vermagic" | tee "$STATUS_FILE"

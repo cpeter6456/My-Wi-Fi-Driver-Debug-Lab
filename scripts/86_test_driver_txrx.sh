@@ -16,7 +16,8 @@ source "$STATE_DIR/namespaces.env"
 mkdir -p "$RUN_DIR"
 
 # 保存 test 前 kernel timestamp；journalctl --since 用於取得本次而非歷史 log。
-start_time=$(date --iso-8601=seconds)
+# journalctl 在部分 systemd 版本無法解析含 +08:00 的 ISO 8601 offset；使用其穩定接受的本地時間格式。
+start_time=$(date '+%Y-%m-%d %H:%M:%S')
 ip netns exec "$STA_NS" ping -c 10 -W 1 10.10.0.1 | tee "$RUN_DIR/ping.txt"
 sleep 1
 if command -v journalctl >/dev/null 2>&1; then journalctl -k --since "$start_time" -o short-iso > "$RUN_DIR/driver.log"; else dmesg > "$RUN_DIR/driver.log"; fi
